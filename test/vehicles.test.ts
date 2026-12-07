@@ -26,7 +26,7 @@ describe('reading the list from Bilinfo', () => {
     const { client, get } = clientAnswering(exportBody(sampleStock()));
     const vehicles = await fetchVehicles(client);
     expect(vehicles).toHaveLength(5);
-    expect(get).toHaveBeenCalledWith(EXPORT_PATH, undefined);
+    expect(get).toHaveBeenCalledWith(EXPORT_PATH, {});
     expect(EXPORT_PATH).toBe('/api/export');
   });
 

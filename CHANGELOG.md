@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0
+
+- `bilinfo_vehicle_pictures`: the pictures of a car for sale as MCP image
+  content an AI app can show and look at, in 400, 640 or 1200 px, with the
+  addresses of all its pictures and its video and 360-degree picture. Read
+  only from Bilinfo's picture host (`bilinfo.net`), without credentials, sent
+  once, no redirect, at most 15 seconds and 1.5 MB per picture and 6 per
+  call; nothing is kept. In the gateway the pictures come in `images` on the
+  result, apart from `content`.
+- `bilinfo_value_car`: Bilinfo's valuation of a car (Vehicle Valuation API,
+  version 2): advertising price, trade-in price and similar cars, by
+  registration number or VIN (looked up in the model catalog first) or by
+  variant id. A number that fits several variants gives them back to choose
+  from, and nothing is valued.
+- `bilinfo_recent_changes`: the listings added, changed and removed (sold or
+  deleted) the last 1-14 days, from the Listing API's delta answer
+  (`sinceDays`), with the days each removed car was for sale.
+- `bilinfo_check_connection` also says whether the connection reaches the
+  Vehicle Valuation API (`valuation`).
+
 ## 0.1.0
 
 - First version, built from the MCP server template: ten tools for a car

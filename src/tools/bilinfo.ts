@@ -34,8 +34,21 @@ import {
   getVehicle,
   listVehicles,
   MAX_PAGE_SIZE,
+  MAX_SINCE_DAYS,
+  recentChanges,
   stockOverview,
 } from '../bilinfo/vehicles.js';
+import {
+  DEFAULT_PICTURE_SIZE,
+  DEFAULT_SHOWN_PICTURES,
+  MAX_SHOWN_PICTURES,
+  PICTURE_SIZES,
+  splitAnswer,
+  vehiclePictures,
+  type PictureSize,
+  type ToolImage,
+} from '../bilinfo/pictures.js';
+import { VALUATION_PATH, valueCar } from '../bilinfo/valuation.js';
 import {
   checkInputPolicy,
   checkToolPolicy,
@@ -93,12 +106,13 @@ type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof CHANGE_TOOL_ANNOTAT
  * One upstream request a tool may make: `read` or `write`, the HTTP method,
  * the Bilinfo service and the path template relative to that service's base
  * URL (`{name}` marks a caller-supplied segment). Published in the gateway tool catalog so a host
- * can see what each tool touches; keep it in step with the handler.
+ * can see what each tool touches; keep it in step with the handler. `pictures` is Bilinfo's picture host
+ * (billeder.bilinfo.net), which is read without any credential; its path is the picture's address there.
  */
 export interface UpstreamOperation {
   access: 'read' | 'write';
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-  service: Exclude<BilinfoService, 'token'>;
+  service: Exclude<BilinfoService, 'token'> | 'pictures';
   path: string;
 }
 
@@ -159,8 +173,8 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
     name: 'bilinfo_check_connection',
     title: 'Forbindelsen til Bilinfo',
     description:
-      'Ser, hvilke dele af Bilinfo forbindelsen når: biler til salg, oprettelse af biler, kundehenvendelser og ' +
-      'modelkataloget. Hver del er ok, refused (Bilinfo sagde nej), not_set_up (forbindelsen har ikke adgang til den ' +
+      'Ser, hvilke dele af Bilinfo forbindelsen når: biler til salg, oprettelse af biler, kundehenvendelser, ' +
+      'modelkataloget og vurdering af biler. Hver del er ok, refused (Bilinfo sagde nej), not_set_up (forbindelsen har ikke adgang til den ' +
       'del) eller unavailable (Bilinfo svarede ikke). Læser ingen biler eller henvendelser.',
     inputShape: {},
     annotations: READ_TOOL_ANNOTATIONS,
@@ -238,6 +252,37 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => getVehicle(await fetchVehicles(client), input.vehicleId, danishToday()),
   }),
   defineTool({
+    name: 'bilinfo_vehicle_pictures',
+    title: 'Billeder af en bil (Bilinfo)',
+    description:
+      'Viser billederne af én bil til salg i Bilinfo som billeder, AI-appen kan vise og se på, fx for at vise bilen ' +
+      'til en kunde, tjekke annoncens billeder eller se efter synlige skader. Giver også adresserne på alle bilens ' +
+      `billeder og på video og 360-graders billede, når bilen har dem. Højst ${MAX_SHOWN_PICTURES} billeder ad gangen ` +
+      `(standard ${DEFAULT_SHOWN_PICTURES}); vis flere med from. Størrelse: small (400 px), medium (640 px, standard) ` +
+      'eller large (1200 px). Bilen findes med vehicleId fra listen over biler. Billederne hentes hos Bilinfo og ' +
+      'gemmes ikke.',
+    inputShape: {
+      vehicleId: vehicleIdSchema.describe('Bilens vehicleId fra listen over biler.'),
+      size: z
+        .enum(Object.keys(PICTURE_SIZES) as [PictureSize, ...PictureSize[]])
+        .optional()
+        .describe(`Størrelse: small (400 px), medium (640 px) eller large (1200 px). Standard er ${DEFAULT_PICTURE_SIZE}.`),
+      from: z.number().int().min(1).max(24).optional().describe('Det første billede, der skal vises, fra 1. Standard er 1, bilens forside.'),
+      count: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SHOWN_PICTURES)
+        .optional()
+        .describe(`Antal billeder, 1-${MAX_SHOWN_PICTURES}. Standard er ${DEFAULT_SHOWN_PICTURES}.`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Billederne er hentet fra Bilinfo.',
+    upstream: [READ_EXPORT, { access: 'read', method: 'GET', service: 'pictures', path: '/bilinfo/{picture}' }],
+    handler: async (client, input) => vehiclePictures(client, await fetchVehicles(client), input, danishToday()),
+  }),
+  defineTool({
     name: 'bilinfo_stock_overview',
     title: 'Overblik over lageret (Bilinfo)',
     description:
@@ -252,6 +297,32 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
     summary: 'Overblikket er lavet ud fra bilerne i Bilinfo.',
     upstream: [READ_EXPORT],
     handler: async client => stockOverview(await fetchVehicles(client), danishToday()),
+  }),
+  defineTool({
+    name: 'bilinfo_recent_changes',
+    title: 'Nye, ændrede og solgte biler (Bilinfo)',
+    description:
+      `Viser, hvad der er sket med forhandlerens biler i Bilinfo de seneste dage (1-${MAX_SINCE_DAYS}): biler, der er ` +
+      'kommet til, biler, der er ændret (fx pris, tekst eller billeder), og biler, der er gået ud af Bilinfo, fordi ' +
+      'de er solgt eller slettet, med hvor mange dage de var til salg og gennemsnittet. Bilinfo giver ikke den ' +
+      'tidligere pris, så en prisændring ses som en ændring, ikke som beløbet.',
+    inputShape: {
+      sinceDays: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SINCE_DAYS)
+        .optional()
+        .describe(`Antal dage tilbage, 1-${MAX_SINCE_DAYS}. Standard er 7.`),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Ændringerne er hentet fra Bilinfo.',
+    upstream: [READ_EXPORT],
+    handler: async (client, input) => {
+      const sinceDays = input.sinceDays ?? 7;
+      return recentChanges(await fetchVehicles(client, sinceDays), sinceDays, danishToday());
+    },
   }),
   defineTool({
     name: 'bilinfo_find_model',
@@ -277,6 +348,34 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
       { access: 'read', method: 'GET', service: 'models', path: DRILL_DOWN_PATH },
     ],
     handler: async (client, input) => findModel(client, input),
+  }),
+  defineTool({
+    name: 'bilinfo_value_car',
+    title: 'Vurder en bil, fx en byttebil (Bilinfo)',
+    description:
+      'Vurderer en bil ud fra Bilinfos egne data om biler til salg: den pris, en forhandler vil annoncere bilen til, ' +
+      'den pris, en forhandler vil give for den (byttepris), og de mest lignende biler til salg, vurderingen bygger ' +
+      'på. Til byttebiler, indkøb og prissætning. Angiv nummerplade eller stelnummer (number), så slås variant og ' +
+      'første registrering op i modelkataloget, eller variantId fra modelkataloget. Passer nummeret på flere ' +
+      'varianter, kommer de tilbage at vælge imellem, og intet er vurderet. Kilometertallet skal med. Vurderingen ' +
+      'er Bilinfos skøn og ændrer intet i Bilinfo.',
+    inputShape: {
+      number: z.string().trim().min(2).max(20).optional().describe('Nummerplade eller stelnummer (VIN), fx AB12345.'),
+      variantId: guidSchema.optional().describe('Bilens variant fra modelkataloget (variantId). Bruges i stedet for nummeret.'),
+      mileage: z.number().int().min(0).max(3_000_000).describe('Kilometertal.'),
+      firstRegistrationDate: dateSchema
+        .optional()
+        .describe('Første registrering, ÅÅÅÅ-MM-DD. Udelades den, bruges datoen fra opslaget på nummerpladen.'),
+      vanIsVatFree: z.boolean().optional().describe('Kun for varebiler: true, når bilen er uden moms (momsen er betalt).'),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Bilen er vurderet af Bilinfo.',
+    upstream: [
+      { access: 'read', method: 'GET', service: 'models', path: DRILL_DOWN_BY_NUMBER_PATH },
+      { access: 'read', method: 'GET', service: 'valuation', path: VALUATION_PATH },
+    ],
+    handler: async (client, input) => valueCar(client, input),
   }),
   defineTool({
     name: 'bilinfo_list_car_options',
@@ -542,9 +641,11 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
       async (input: Record<string, unknown>) => {
         try {
           // In a scope with this server's redactor, like a gateway call: audit records and context are redacted.
-          const data = await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input));
-          // As in the gateway: redacted as data (twice, for what the first pass inserts), then the sink check.
-          const result = mcpToolResult(tool, redactDeep(redactDeep(data, client.redactor), client.redactor));
+          const answer = await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input));
+          const { data, images } = splitAnswer(answer);
+          // As in the gateway: redacted as data (twice, for what the first pass inserts), then the sink check, which
+          // also covers the pictures.
+          const result = mcpToolResult(tool, redactDeep(redactDeep(data, client.redactor), client.redactor), images);
           return leaksSecret(result, client.redactor) ? withheldResult() : result;
         } catch (error) {
           // Central redaction with this instance's secrets: no error text reaches the client unredacted.
@@ -688,8 +789,11 @@ export function compactJson(data: unknown): string {
   return JSON.stringify(data ?? null);
 }
 
-function mcpToolResult(tool: ToolDefinition, data: unknown) {
-  const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
+function mcpToolResult(tool: ToolDefinition, data: unknown, images: readonly ToolImage[] = []) {
+  const content: Array<{ type: 'text'; text: string } | ToolImage> = [
+    { type: 'text', text: compactJson(data) },
+    ...images.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType })),
+  ];
   if (tool.returnsUpstreamContent) {
     content.push({ type: 'text', text: UNTRUSTED_RESULT_NOTE });
   }

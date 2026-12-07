@@ -102,7 +102,7 @@ export const SUBSCRIPTION_KEY_HEADER = 'Ocp-Apim-Subscription-Key';
  * The services of Bilinfo this client can call. `token` is the authorization service; `cars` is the Car API,
  * `leads` the Leads API and `models` the Model Catalog.
  */
-export type BilinfoService = 'listing' | 'token' | 'cars' | 'leads' | 'models';
+export type BilinfoService = 'listing' | 'token' | 'cars' | 'leads' | 'models' | 'valuation';
 export type BilinfoEnvironment = 'production' | 'qa';
 
 /**
@@ -119,6 +119,7 @@ export const SERVICE_URLS: Readonly<Record<BilinfoEnvironment, Readonly<Record<B
     cars: 'https://publicapi.bilinfo.net/carapi',
     leads: 'https://publicapi.bilinfo.net/leadsapi',
     models: 'https://publicapi.bilinfo.net/modelcatalog',
+    valuation: 'https://publicapi.bilinfo.net/vehiclevaluationapi',
   },
   qa: {
     listing: 'https://publicapi.bilinfo.net/listingapiqa',
@@ -126,8 +127,58 @@ export const SERVICE_URLS: Readonly<Record<BilinfoEnvironment, Readonly<Record<B
     cars: 'https://publicapi.bilinfo.net/carapiqa',
     leads: 'https://publicapi.bilinfo.net/leadsapiqa',
     models: 'https://publicapi.bilinfo.net/modelcatalogqa',
+    valuation: 'https://publicapi.bilinfo.net/vehiclevaluationapiqa',
   },
 };
+
+/**
+ * Hosts a picture of a car may be fetched from (exact host or any subdomain): Bilinfo's picture host,
+ * billeder.bilinfo.net, as the Listing API's documentation gives it. A picture is fetched without any credential.
+ */
+export const PICTURE_HOST_SUFFIXES: readonly string[] = ['bilinfo.net'];
+
+/** Largest picture read, in bytes. Bilinfo scales pictures to fixed sizes; 1200 x 1200 is well below this. */
+export const MAX_PICTURE_BYTES = 1_500_000;
+/** Longest wait for one picture. */
+const PICTURE_TIMEOUT_MS = 15_000;
+
+/** A picture as read from Bilinfo's picture host: its bytes and the type they turned out to be. */
+export interface PictureBytes {
+  bytes: Uint8Array;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+}
+
+/** Why a picture could not be read. Fixed codes: nothing from the picture host is passed on. */
+export type PictureFailure = 'not_on_bilinfo' | 'unavailable' | 'too_large' | 'not_a_picture';
+
+/** Thrown when a picture could not be read; `reason` is one of our own codes. */
+export class PictureError extends Error {
+  readonly reason: PictureFailure;
+  constructor(reason: PictureFailure) {
+    super(PICTURE_TEXTS[reason]);
+    this.name = 'PictureError';
+    this.reason = reason;
+  }
+}
+
+const PICTURE_TEXTS: Readonly<Record<PictureFailure, string>> = {
+  not_on_bilinfo: 'Billedet ligger ikke hos Bilinfo, så det blev ikke hentet.',
+  unavailable: 'Billedet kunne ikke hentes fra Bilinfo.',
+  too_large: 'Billedet er større, end der kan vises.',
+  not_a_picture: 'Bilinfo svarede ikke med et billede.',
+};
+
+/** The type of a picture, from its first bytes; undefined when it is not one of the four a chat can show. */
+export function pictureType(bytes: Uint8Array): PictureBytes['mimeType'] | undefined {
+  const starts = (...values: number[]) => values.every((value, index) => bytes[index] === value);
+  if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (starts(0x47, 0x49, 0x46, 0x38)) return 'image/gif';
+  if (starts(0x52, 0x49, 0x46, 0x46) && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'image/webp';
+  }
+  return undefined;
+}
 
 /**
  * Where a request goes and how it is authorized. Without a scope it is the
@@ -233,6 +284,11 @@ export interface UpstreamClient {
   put<T>(path: string, body: unknown, target: ApiTarget): Promise<T>;
   /** Ask for an access token for the target's scope and drop it: whether Bilinfo issues one. Changes nothing. */
   probeToken(target: ApiTarget): Promise<void>;
+  /**
+   * Read one picture of a car from Bilinfo's picture host (PICTURE_HOST_SUFFIXES), without any credential, within a
+   * size and a time limit. Throws PictureError. The bytes are handed to the caller and not kept.
+   */
+  fetchPicture(url: string): Promise<PictureBytes>;
   /** The dealer every read is limited to and every car belongs to, when the instance was given one. */
   readonly dealerId?: string;
 }
@@ -245,6 +301,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
   return {
     get: (path, query, target) => client.get(path, query, target),
     probeToken: target => client.probeToken(target),
+    fetchPicture: url => client.fetchPicture(url),
     post: refuse('POST'),
     put: refuse('PUT'),
     dealerId: client.dealerId,
@@ -299,6 +356,8 @@ export class BilinfoClient implements UpstreamClient {
   private readonly retryBudgetMs: number;
   private readonly semaphore: Semaphore;
   private readonly sleep: (ms: number) => Promise<void>;
+  /** Whether addresses outside Bilinfo's domains were allowed (BILINFO_ALLOW_CUSTOM_BASE_URL): pictures follow it. */
+  private readonly allowCustomHost: boolean;
 
   constructor(options: BilinfoClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
@@ -348,6 +407,7 @@ export class BilinfoClient implements UpstreamClient {
       assertSafeBaseUrl(url, allowCustomHost, service === 'listing' ? 'BILINFO_BASE_URL' : `serviceUrls.${service}`);
     }
     this.urls = urls;
+    this.allowCustomHost = allowCustomHost;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'BILINFO_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxResponseBytes = intOption(
@@ -376,6 +436,57 @@ export class BilinfoClient implements UpstreamClient {
       throw new Error('probeToken needs a target with a scope');
     }
     await this.issueToken(target.scope);
+  }
+
+  /**
+   * One picture from Bilinfo's picture host. Only an https address on PICTURE_HOST_SUFFIXES (unless other hosts were
+   * allowed for a mock), only GET, never a credential or the subscription key, no redirect followed, at most
+   * MAX_PICTURE_BYTES and PICTURE_TIMEOUT_MS, sent once. The bytes must be a JPEG, PNG, WebP or GIF picture.
+   */
+  async fetchPicture(url: string): Promise<PictureBytes> {
+    if (!this.isPictureAddress(url)) {
+      throw new PictureError('not_on_bilinfo');
+    }
+    const init: RequestInit = {
+      method: 'GET',
+      headers: { Accept: 'image/jpeg, image/png, image/webp, image/gif', 'User-Agent': USER_AGENT },
+    };
+    try {
+      return await this.execute('GET', url, init, false, async response => {
+        if (!response.ok) {
+          await discardBody(response);
+          throw new PictureError('unavailable');
+        }
+        const declared = Number(response.headers.get('content-length') ?? 0);
+        if (Number.isFinite(declared) && declared > MAX_PICTURE_BYTES) {
+          await discardBody(response);
+          throw new PictureError('too_large');
+        }
+        const { bytes, exceeded } = await readUpTo(response, MAX_PICTURE_BYTES);
+        if (exceeded) throw new PictureError('too_large');
+        const mimeType = pictureType(bytes);
+        if (!mimeType) throw new PictureError('not_a_picture');
+        return { bytes, mimeType };
+      }, Math.min(this.timeoutMs, PICTURE_TIMEOUT_MS));
+    } catch (error) {
+      // A timeout, a lost connection or anything else: one fixed reason, never the error's own text.
+      throw error instanceof PictureError ? error : new PictureError('unavailable');
+    }
+  }
+
+  private isPictureAddress(value: string): boolean {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    if (url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    if (this.allowCustomHost) {
+      return url.protocol === 'https:' || (url.protocol === 'http:' && isLocalHost(host));
+    }
+    return url.protocol === 'https:' && PICTURE_HOST_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`));
   }
 
   async post<T>(path: string, body: unknown, target: ApiTarget): Promise<T> {
@@ -538,6 +649,7 @@ export class BilinfoClient implements UpstreamClient {
     init: RequestInit,
     retry: boolean,
     handle: (response: Response) => Promise<R>,
+    timeoutMs: number = this.timeoutMs,
   ): Promise<R> {
     // A change is never sent twice: after a lost answer nobody knows whether the first one arrived.
     const maxAttempts = retry ? this.maxAttempts : 1;
@@ -548,7 +660,7 @@ export class BilinfoClient implements UpstreamClient {
       let delayMs: number | undefined;
       const release = await this.semaphore.acquire();
       try {
-        const signal = AbortSignal.timeout(this.timeoutMs);
+        const signal = AbortSignal.timeout(timeoutMs);
         let response: Response | undefined;
         try {
           response = await this.fetchImpl(url, { ...init, redirect: 'manual', signal });
