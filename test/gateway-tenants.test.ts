@@ -278,7 +278,10 @@ const SAMPLE_INPUTS: Record<string, Record<string, unknown>> = {
   list_vehicles: { make: 'Skoda' },
   get_vehicle: { vehicleId: listingId(1) },
   stock_overview: {},
+  vehicle_pictures: { vehicleId: listingId(1) },
+  recent_changes: { sinceDays: 3 },
   find_model: { number: 'AB12345' },
+  value_car: { variantId: '0a0a0a0a-1111-4222-8333-444444444444', mileage: 87000, firstRegistrationDate: '2019-05-01' },
   list_car_options: { kind: 'colors' },
   list_leads: {},
   update_lead: { leadId: '11111111-2222-4333-8444-555555555555', version: 5, status: 'Contacted' },
@@ -292,7 +295,11 @@ const TOOL_ANSWERS: Record<string, unknown> = {
   list_vehicles: exportBody(sampleStock()),
   get_vehicle: exportBody(sampleStock()),
   stock_overview: exportBody(sampleStock()),
+  // A car without pictures: the picture host is not one of the services this test answers for (see pictures.test.ts).
+  vehicle_pictures: exportBody([vehicle(1, { Pictures: [], PictureCount: '0' })]),
+  recent_changes: exportBody(sampleStock()),
   find_model: { variants: [] },
+  value_car: { price: 150000, tradeInCarPrice: 120000, similarCars: [] },
   list_car_options: [],
   list_leads: { leads: [] },
   // The lead is read before it is changed; the same answer serves both requests.

@@ -137,7 +137,7 @@ function errorFields(summary: ReturnType<typeof auditErrorSummary>) {
 }
 
 /** Identifier fields logged in clear text: they are opaque ids, not secrets. Extend per tool. */
-const ID_FIELDS = ['vehicleId', 'carId', 'leadId', 'kind', 'status', 'soldTo', 'visibility'] as const;
+const ID_FIELDS = ['vehicleId', 'carId', 'leadId', 'variantId', 'kind', 'status', 'soldTo', 'visibility', 'size', 'sinceDays'] as const;
 
 /** Free-text fields are hashed so user-written text does not land in the log. */
 const FREE_TEXT_FIELDS = ['query', 'make', 'model', 'fuel', 'number', 'description'] as const;

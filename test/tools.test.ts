@@ -79,9 +79,12 @@ describe('MCP tool surface', () => {
       'bilinfo_list_leads',
       'bilinfo_list_vehicles',
       'bilinfo_mark_car_sold',
+      'bilinfo_recent_changes',
       'bilinfo_save_car',
       'bilinfo_stock_overview',
       'bilinfo_update_lead',
+      'bilinfo_value_car',
+      'bilinfo_vehicle_pictures',
     ]);
     for (const tool of tools) {
       const definition = BILINFO_TOOLS.find(t => t.name === tool.name);
@@ -270,8 +273,11 @@ describe('gateway export', () => {
       ['check_connection', 'read', true],
       ['list_vehicles', 'read', true],
       ['get_vehicle', 'read', true],
+      ['vehicle_pictures', 'read', true],
       ['stock_overview', 'read', true],
+      ['recent_changes', 'read', true],
       ['find_model', 'read', true],
+      ['value_car', 'read', true],
       ['list_car_options', 'read', true],
       ['list_leads', 'read', true],
       ['update_lead', 'write', false],

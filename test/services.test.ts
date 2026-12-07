@@ -566,7 +566,7 @@ describe('the connection check', () => {
     });
     const result = await gw.callTool('check_connection', {});
     expect(result.isError, texts(result).join(' ')).toBeUndefined();
-    expect(result.structuredContent).toEqual({ dealer: true, listing: 'ok', cars: 'ok', leads: 'refused', models: 'ok' });
+    expect(result.structuredContent).toEqual({ dealer: true, listing: 'ok', cars: 'ok', leads: 'refused', models: 'ok', valuation: 'ok' });
     expect(JSON.stringify(result)).not.toContain('Skoda');
     expect(JSON.stringify(result)).not.toContain('tekst fra Bilinfo');
     // No customer's lead is read: the version asked for is above every lead's, and only one at most.
@@ -578,7 +578,14 @@ describe('the connection check', () => {
 
     const listingOnly = gatewayWith({}, { clientId: undefined, clientSecret: undefined, dealerId: undefined });
     const partial = await listingOnly.gw.callTool('check_connection', {});
-    expect(partial.structuredContent).toEqual({ dealer: false, listing: 'unavailable', cars: 'not_set_up', leads: 'not_set_up', models: 'not_set_up' });
+    expect(partial.structuredContent).toEqual({
+      dealer: false,
+      listing: 'unavailable',
+      cars: 'not_set_up',
+      leads: 'not_set_up',
+      models: 'not_set_up',
+      valuation: 'not_set_up',
+    });
   });
 });
 

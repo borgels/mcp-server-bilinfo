@@ -67,6 +67,7 @@ export const SERVICES = {
   cars: 'https://publicapi.bilinfo.test/carapi',
   leads: 'https://publicapi.bilinfo.test/leadsapi',
   models: 'https://publicapi.bilinfo.test/modelcatalog',
+  valuation: 'https://publicapi.bilinfo.test/vehiclevaluationapi',
 } as const;
 /** An invented client, gateway subscription key and access token. */
 export const CLIENT_ID = 'fjordby-klient';

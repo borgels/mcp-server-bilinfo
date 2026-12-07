@@ -14,6 +14,7 @@ import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
 import { withheldResult } from './fallbacks.js';
 import { leaksSecret, sealedError } from './secrets.js';
+import { splitAnswer } from './bilinfo/pictures.js';
 import {
   auditRejectedCall,
   BILINFO_TOOLS,
@@ -81,9 +82,22 @@ export interface GatewayToolDefinition {
  */
 export type GatewayFailure = FailureMetadata;
 
+/** A picture in an answer, in the form of MCP image content: base64 data and its type. */
+export interface GatewayImageContent {
+  type: 'image';
+  data: string;
+  mimeType: string;
+}
+
 export interface GatewayToolResult {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: GatewayJsonValue;
+  /**
+   * On a successful answer that has pictures (vehicle_pictures) only: the pictures, as MCP image content a host can
+   * add to the content it passes on. The data names them (`shown`), so a host that leaves them out loses only the
+   * pictures themselves. Kept apart from `content` so a host that reads only text is unchanged.
+   */
+  images?: GatewayImageContent[];
   isError?: boolean;
   /** On an error result from the upstream API only: its HTTP status and request id (see GatewayFailure). */
   failure?: GatewayFailure;
@@ -349,9 +363,11 @@ function buildGateway(options: BilinfoGatewayOptions) {
         return errorResult(redactor.redact(reason));
       }
 
-      const data = await executeTool(tool, client, parsed.data as Record<string, unknown>, context ?? undefined);
+      const answer = await executeTool(tool, client, parsed.data as Record<string, unknown>, context ?? undefined);
+      const { data, images } = splitAnswer(answer);
       const text = tool.returnsUpstreamContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
-      return jsonResult(text, data);
+      const result = jsonResult(text, data);
+      return images.length > 0 ? { ...result, images: images.map(image => ({ type: 'image', data: image.data, mimeType: image.mimeType })) } : result;
     } catch (error) {
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);
       return errorResult(formatUnknownError(error, redactor), failureMetadata(error));

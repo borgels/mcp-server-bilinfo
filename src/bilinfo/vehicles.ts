@@ -29,8 +29,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Read the account's vehicles for sale from Bilinfo, limited to the instance's dealer when it has one. */
-export async function fetchVehicles(client: UpstreamClient): Promise<RawVehicle[]> {
-  const body = await client.get<unknown>(EXPORT_PATH, client.dealerId ? { dealerId: client.dealerId } : undefined);
+export async function fetchVehicles(client: UpstreamClient, sinceDays?: number): Promise<RawVehicle[]> {
+  const body = await client.get<unknown>(EXPORT_PATH, {
+    ...(client.dealerId ? { dealerId: client.dealerId } : {}),
+    ...(sinceDays !== undefined ? { sinceDays } : {}),
+  });
   // Anything but the documented list is refused with our own text: an unknown body is never passed on.
   if (!isRecord(body) || !Array.isArray(body.Vehicles) || !body.Vehicles.every(isRecord)) {
     throw new Error(UNEXPECTED_ANSWER);
@@ -263,12 +266,18 @@ export interface VehicleDetails {
   otherListingsOfSameCar?: Array<Pick<VehicleRow, 'vehicleId' | 'priceType' | 'price'>>;
 }
 
-export function getVehicle(all: readonly RawVehicle[], vehicleId: string, today: string): VehicleDetails {
+/** The listing with this VehicleId, or VEHICLE_NOT_FOUND. */
+export function findVehicle(all: readonly RawVehicle[], vehicleId: string): RawVehicle {
   const wanted = vehicleId.trim().toLowerCase();
   const vehicle = all.find(candidate => text(candidate.VehicleId)?.toLowerCase() === wanted);
   if (!vehicle) {
     throw new Error(VEHICLE_NOT_FOUND);
   }
+  return vehicle;
+}
+
+export function getVehicle(all: readonly RawVehicle[], vehicleId: string, today: string): VehicleDetails {
+  const vehicle = findVehicle(all, vehicleId);
   const sourceId = text(vehicle.VehicleSourceId)?.toLowerCase();
   const others =
     sourceId === undefined
@@ -389,5 +398,97 @@ export function stockOverview(all: readonly RawVehicle[], today: string): StockO
       withoutDate: cars.size - dated.length,
     },
     ...(dealers.length > 1 ? { dealers: dealers.map(([dealer, n]) => ({ dealer, cars: n })) } : {}),
+  };
+}
+
+/** Most days back the Listing API's delta answer covers (its documentation: 1-14). */
+export const MAX_SINCE_DAYS = 14;
+/** Most listings shown per group in the recent changes; the counts are always whole. */
+export const MAX_CHANGE_ROWS = 100;
+
+/** A listing in the recent changes: its row, when it was last changed, and, when it left, when and after how long. */
+export interface ChangeRow extends VehicleRow {
+  /** ModifiedDate, YYYY-MM-DD. */
+  modifiedDate?: string;
+  /** DeletedDate, YYYY-MM-DD: the day the car left Bilinfo (sold, or deleted). */
+  removedDate?: string;
+  /** Days from createdDate to removedDate: how long the listing was for sale. */
+  daysForSale?: number;
+}
+
+export interface RecentChanges {
+  sinceDays: number;
+  /** The first day the answer covers, YYYY-MM-DD. */
+  from: string;
+  /** Listings created in the period. */
+  added: { listings: number; vehicles: ChangeRow[] };
+  /** Listings changed in the period (price, text, pictures, ...), created before it. */
+  changed: { listings: number; vehicles: ChangeRow[] };
+  /** Listings that left Bilinfo in the period: sold, or deleted. */
+  removed: {
+    listings: number;
+    /** Different cars among them: a car with a sale and a leasing listing counts once. */
+    cars: number;
+    averageDaysForSale?: number;
+    vehicles: ChangeRow[];
+  };
+}
+
+function minusDays(iso: string, days: number): string {
+  return new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * What happened to the dealer's listings the last `sinceDays` days (1-14), from the Listing API's delta answer:
+ * listings created, changed and removed. Bilinfo marks a sold car as deleted, so the removed ones are the cars that
+ * were sold or deleted, each with how long it was for sale. The delta has no earlier price, so a price change shows
+ * as a change, not as the amount it changed by.
+ */
+export function recentChanges(all: readonly RawVehicle[], sinceDays: number, today: string): RecentChanges {
+  const from = minusDays(today, sinceDays);
+  const severalDealers = dealerNames(all).length > 1;
+  const added: ChangeRow[] = [];
+  const changed: ChangeRow[] = [];
+  const removed: ChangeRow[] = [];
+  for (const vehicle of all) {
+    const row: ChangeRow = { ...toRow(vehicle, today), modifiedDate: isoDate(vehicle.ModifiedDate) };
+    if (severalDealers) row.dealer = text(vehicle.DealerName);
+    const removedDate = isoDate(vehicle.DeletedDate);
+    if (removedDate !== undefined) {
+      row.removedDate = removedDate;
+      // The age at the day it left, not today.
+      delete row.daysSinceCreated;
+      if (row.createdDate !== undefined) row.daysForSale = daysBetween(row.createdDate, removedDate);
+      removed.push(row);
+    } else if (row.createdDate !== undefined && row.createdDate >= from) {
+      added.push(row);
+    } else {
+      changed.push(row);
+    }
+  }
+  const newestFirst = (field: 'createdDate' | 'modifiedDate' | 'removedDate') => (a: ChangeRow, b: ChangeRow) =>
+    (b[field] ?? '').localeCompare(a[field] ?? '');
+  added.sort(newestFirst('createdDate'));
+  changed.sort(newestFirst('modifiedDate'));
+  removed.sort(newestFirst('removedDate'));
+  const timed = removed.filter(row => row.daysForSale !== undefined);
+  const removedCars = new Set(
+    all
+      .filter(vehicle => isoDate(vehicle.DeletedDate) !== undefined)
+      .map((vehicle, index) => text(vehicle.VehicleSourceId)?.toLowerCase() ?? text(vehicle.VehicleId)?.toLowerCase() ?? `#${index}`),
+  );
+  return {
+    sinceDays,
+    from,
+    added: { listings: added.length, vehicles: added.slice(0, MAX_CHANGE_ROWS) },
+    changed: { listings: changed.length, vehicles: changed.slice(0, MAX_CHANGE_ROWS) },
+    removed: {
+      listings: removed.length,
+      cars: removedCars.size,
+      ...(timed.length > 0
+        ? { averageDaysForSale: Math.round(timed.reduce((sum, row) => sum + row.daysForSale!, 0) / timed.length) }
+        : {}),
+      vehicles: removed.slice(0, MAX_CHANGE_ROWS),
+    },
   };
 }
