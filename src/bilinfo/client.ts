@@ -132,10 +132,11 @@ export const SERVICE_URLS: Readonly<Record<BilinfoEnvironment, Readonly<Record<B
 };
 
 /**
- * Hosts a picture of a car may be fetched from (exact host or any subdomain): Bilinfo's picture host,
- * billeder.bilinfo.net, as the Listing API's documentation gives it. A picture is fetched without any credential.
+ * Hosts a picture of a car may be fetched from, by exact name: Bilinfo's picture host, billeder.bilinfo.net, the one
+ * host the Listing API's documentation (v3.4/3.5, "Images") and its example answer give for pictures. No other host
+ * and no other subdomain of bilinfo.net. A picture is fetched without any credential.
  */
-export const PICTURE_HOST_SUFFIXES: readonly string[] = ['bilinfo.net'];
+export const PICTURE_HOSTS: readonly string[] = ['billeder.bilinfo.net'];
 
 /** Largest picture read, in bytes. Bilinfo scales pictures to fixed sizes; 1200 x 1200 is well below this. */
 export const MAX_PICTURE_BYTES = 1_500_000;
@@ -167,6 +168,26 @@ const PICTURE_TEXTS: Readonly<Record<PictureFailure, string>> = {
   too_large: 'Billedet er større, end der kan vises.',
   not_a_picture: 'Bilinfo svarede ikke med et billede.',
 };
+
+/**
+ * Whether an address is one a picture may be fetched from: https on the default port, no user name or password, and
+ * a host in PICTURE_HOSTS by its exact name. With `allowCustomHost` (BILINFO_ALLOW_CUSTOM_BASE_URL, for mocks) any
+ * https host or loopback http.
+ */
+export function isPictureAddress(value: string, allowCustomHost = false): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (allowCustomHost) {
+    return url.protocol === 'https:' || (url.protocol === 'http:' && isLocalHost(host));
+  }
+  return url.protocol === 'https:' && url.port === '' && PICTURE_HOSTS.includes(host);
+}
 
 /** The type of a picture, from its first bytes; undefined when it is not one of the four a chat can show. */
 export function pictureType(bytes: Uint8Array): PictureBytes['mimeType'] | undefined {
@@ -289,6 +310,8 @@ export interface UpstreamClient {
    * size and a time limit. Throws PictureError. The bytes are handed to the caller and not kept.
    */
   fetchPicture(url: string): Promise<PictureBytes>;
+  /** Whether fetchPicture would read this address (isPictureAddress with the instance's host setting). */
+  isPictureAddress(url: string): boolean;
   /** The dealer every read is limited to and every car belongs to, when the instance was given one. */
   readonly dealerId?: string;
 }
@@ -302,6 +325,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
     get: (path, query, target) => client.get(path, query, target),
     probeToken: target => client.probeToken(target),
     fetchPicture: url => client.fetchPicture(url),
+    isPictureAddress: url => client.isPictureAddress(url),
     post: refuse('POST'),
     put: refuse('PUT'),
     dealerId: client.dealerId,
@@ -474,19 +498,8 @@ export class BilinfoClient implements UpstreamClient {
     }
   }
 
-  private isPictureAddress(value: string): boolean {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      return false;
-    }
-    if (url.username || url.password) return false;
-    const host = url.hostname.toLowerCase();
-    if (this.allowCustomHost) {
-      return url.protocol === 'https:' || (url.protocol === 'http:' && isLocalHost(host));
-    }
-    return url.protocol === 'https:' && PICTURE_HOST_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`));
+  isPictureAddress(value: string): boolean {
+    return isPictureAddress(value, this.allowCustomHost);
   }
 
   async post<T>(path: string, body: unknown, target: ApiTarget): Promise<T> {

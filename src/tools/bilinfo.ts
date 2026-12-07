@@ -72,6 +72,16 @@ const guidSchema = z
   .string()
   .trim()
   .regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/, 'Brug et id fra Bilinfo.');
+/**
+ * A registration number or a VIN: letters (also æ, ø and å, which Danish personalised plates can hold), digits, and
+ * spaces or hyphens between them, 2-20 characters.
+ */
+const vehicleNumberSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(20)
+  .regex(/^[A-Za-z0-9ÆØÅæøå](?:[A-Za-z0-9ÆØÅæøå -]*[A-Za-z0-9ÆØÅæøå])?$/, 'Skriv nummerpladen eller stelnummeret med bogstaver og tal.');
 /** The dealer's own id for a car in the Car API: unique, and part of no path. */
 const carIdSchema = z.string().trim().min(1).max(100);
 /** An amount in kroner, as the Car API takes it (above zero and below 100,000,000 where it is checked). */
@@ -300,7 +310,7 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: 'bilinfo_recent_changes',
-    title: 'Nye, ændrede og solgte biler (Bilinfo)',
+    title: 'Nye, ændrede og fjernede biler (Bilinfo)',
     description:
       `Viser, hvad der er sket med forhandlerens biler i Bilinfo de seneste dage (1-${MAX_SINCE_DAYS}): biler, der er ` +
       'kommet til, biler, der er ændret (fx pris, tekst eller billeder), og biler, der er gået ud af Bilinfo, fordi ' +
@@ -360,7 +370,7 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
       'varianter, kommer de tilbage at vælge imellem, og intet er vurderet. Kilometertallet skal med. Vurderingen ' +
       'er Bilinfos skøn og ændrer intet i Bilinfo.',
     inputShape: {
-      number: z.string().trim().min(2).max(20).optional().describe('Nummerplade eller stelnummer (VIN), fx AB12345.'),
+      number: vehicleNumberSchema.optional().describe('Nummerplade eller stelnummer (VIN), fx AB12345.'),
       variantId: guidSchema.optional().describe('Bilens variant fra modelkataloget (variantId). Bruges i stedet for nummeret.'),
       mileage: z.number().int().min(0).max(3_000_000).describe('Kilometertal.'),
       firstRegistrationDate: dateSchema

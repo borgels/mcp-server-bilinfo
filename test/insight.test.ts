@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BilinfoClient, MAX_PICTURE_BYTES, pictureType } from '../src/bilinfo/client.js';
+import { BilinfoClient, isPictureAddress, MAX_PICTURE_BYTES, pictureType } from '../src/bilinfo/client.js';
 import { sizedPictureUrl } from '../src/bilinfo/pictures.js';
 import { CHOOSE_VARIANT, NO_VALUATION, NOTHING_TO_VALUE, VALUATION_READ } from '../src/bilinfo/valuation.js';
 import { recentChanges } from '../src/bilinfo/vehicles.js';
@@ -121,10 +121,14 @@ describe('the pictures of a car', () => {
       Pictures: [
         'https://elsewhere.example/stolen.jpg',
         pictureAddress(bilinfo, 2),
+        'https://billeder.bilinfo.net.evil.example/bilinfo/a.jpg',
         pictureAddress(bilinfo, 3),
+        'https://user@billeder.bilinfo.net/bilinfo/b.jpg',
         pictureAddress(bilinfo, 4),
+        'https://cdn.bilinfo.net/bilinfo/c.jpg',
         pictureAddress(bilinfo, 5),
         'http://billeder.bilinfo.net/bilinfo/plain.jpg',
+        'https://billeder.bilinfo.net:8443/bilinfo/d.jpg',
       ],
     });
     const fetchImpl = upstream(
@@ -145,23 +149,58 @@ describe('the pictures of a car', () => {
     });
     const result = await gw.callTool('vehicle_pictures', { vehicleId: listingId(1), from: 1, count: 6, size: 'small' });
     expect(result.isError, texts(result).join(' ')).toBeUndefined();
-    const data = result.structuredContent as { shown: unknown[]; notShown: unknown[]; pictures: string[] };
-    expect(data.shown).toEqual([{ position: 2, url: `${pictureAddress(bilinfo, 2)}?class=S400X400` }]);
+    const data = result.structuredContent as { shown: unknown[]; notShown: unknown[]; pictures: string[]; leftOut: number };
+    expect(data.shown).toEqual([{ position: 1, url: `${pictureAddress(bilinfo, 2)}?class=S400X400` }]);
     expect(data.notShown).toEqual([
-      { position: 1, reason: 'not_on_bilinfo' },
-      { position: 3, reason: 'not_a_picture' },
-      { position: 4, reason: 'too_large' },
-      { position: 5, reason: 'unavailable' },
+      { position: 2, reason: 'not_a_picture' },
+      { position: 3, reason: 'too_large' },
+      { position: 4, reason: 'unavailable' },
     ]);
-    // An address that is not https is not a picture address at all.
-    expect(data.pictures).toHaveLength(5);
+    // Only the addresses on Bilinfo's picture host are listed; the six others are left out, not passed on.
+    expect(data.pictures).toEqual([2, 3, 4, 5].map(n => `${pictureAddress(bilinfo, n)}?class=S400X400`));
+    expect(data.leftOut).toBe(6);
+    for (const absent of ['elsewhere.example', 'evil.example', 'user@', 'cdn.bilinfo.net', 'plain.jpg', '8443']) {
+      expect(JSON.stringify(result), absent).not.toContain(absent);
+    }
     // The text of the answer holds the data, never a picture; the pictures come apart, as image content.
     expect(result.content).toHaveLength(1);
     expect(result.images).toEqual([{ type: 'image', data: Buffer.from(JPEG).toString('base64'), mimeType: 'image/jpeg' }]);
     expect(JSON.stringify(result)).not.toContain('Maintenance');
     // Nothing was asked of another host, and no redirect was followed.
     const hosts = (fetchImpl.mock.calls as unknown as Call[]).map(([url]) => new URL(url).host);
-    expect(hosts).not.toContain('elsewhere.example');
+    expect(new Set(hosts)).toEqual(new Set(['gw.bilinfo.net', bilinfo]));
+  });
+
+  it('are fetched only from the exact picture host, over https, without a user name', async () => {
+    for (const address of [
+      'https://billeder.bilinfo.net/bilinfo/a.jpg',
+      'https://BILLEDER.bilinfo.net/bilinfo/a.jpg?class=S640X640',
+    ]) {
+      expect(isPictureAddress(address), address).toBe(true);
+    }
+    for (const address of [
+      'https://billeder.bilinfo.net.evil.com/bilinfo/a.jpg',
+      'https://evil.com/billeder.bilinfo.net/a.jpg',
+      'https://user@billeder.bilinfo.net/bilinfo/a.jpg',
+      'https://user:pw@billeder.bilinfo.net/bilinfo/a.jpg',
+      'https://cdn.bilinfo.net/bilinfo/a.jpg',
+      'https://bilinfo.net/bilinfo/a.jpg',
+      'https://x.billeder.bilinfo.net/bilinfo/a.jpg',
+      'http://billeder.bilinfo.net/bilinfo/a.jpg',
+      'https://billeder.bilinfo.net:8443/bilinfo/a.jpg',
+      'ftp://billeder.bilinfo.net/bilinfo/a.jpg',
+      'not an address',
+    ]) {
+      expect(isPictureAddress(address), address).toBe(false);
+    }
+
+    // Asked directly, the client refuses such an address without sending anything.
+    const fetchImpl = vi.fn();
+    const client = new BilinfoClient({ username: USERNAME, password: 'kode-til-test-4711', fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (const address of ['https://billeder.bilinfo.net.evil.com/a.jpg', 'https://user@billeder.bilinfo.net/a.jpg', 'https://cdn.bilinfo.net/a.jpg', 'http://billeder.bilinfo.net/a.jpg']) {
+      await expect(client.fetchPicture(address)).rejects.toMatchObject({ reason: 'not_on_bilinfo' });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('says so when a car has no pictures, and that a car that is not there is not there', async () => {
@@ -266,6 +305,24 @@ describe('the valuation of a car', () => {
     expect(result.structuredContent).toMatchObject({ valued: false, note: NO_VALUATION, variantId: VARIANT });
     expect(calls()).toHaveLength(1);
     expect(new URL(calls()[0]![0]).searchParams.get('VanIsVatFree')).toBe('true');
+  });
+
+  it('takes a number of letters and digits only, and sends nothing for any other', async () => {
+    const { gw, calls } = valuationGateway({
+      [`GET ${BY_NUMBER_URL}`]: { body: { variants: [{ id: VARIANT }] } },
+      [`GET ${VALUATION_URL}`]: { body: VALUATION },
+    });
+    for (const number of ['AB 12 345', 'WVWZZZ1KZ6W000001', 'ÆØÅ 1', 'CD-12345']) {
+      const ok = await gw.callTool('value_car', { number, mileage: 1000 });
+      expect(ok.isError, number).toBeUndefined();
+    }
+    const before = calls().length;
+    for (const number of ['AB12345?x=1', '../variants', 'AB/12345', 'AB 12\n345', '<b>AB</b>', '-AB12', 'AB12-', '%41B1', 'AB12345&number=1']) {
+      const refused = await gw.callTool('value_car', { number, mileage: 1000 });
+      expect(refused.isError, number).toBe(true);
+      expect(texts(refused).join(' '), number).toContain('Ugyldigt input');
+    }
+    expect(calls()).toHaveLength(before);
   });
 
   it('asks for a number or a variant, and refuses an answer it cannot read, in Danish', async () => {

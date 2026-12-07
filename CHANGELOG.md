@@ -5,7 +5,8 @@
 - `bilinfo_vehicle_pictures`: the pictures of a car for sale as MCP image
   content an AI app can show and look at, in 400, 640 or 1200 px, with the
   addresses of all its pictures and its video and 360-degree picture. Read
-  only from Bilinfo's picture host (`bilinfo.net`), without credentials, sent
+  only from Bilinfo's picture host (exactly `billeder.bilinfo.net`; other
+  addresses are left out), without credentials, sent
   once, no redirect, at most 15 seconds and 1.5 MB per picture and 6 per
   call; nothing is kept. In the gateway the pictures come in `images` on the
   result, apart from `content`.

@@ -80,10 +80,14 @@ export function sizedPictureUrl(address: string, px: number): string {
   return url.toString();
 }
 
-/** The picture addresses of a listing, in Bilinfo's order. */
-export function pictureAddresses(vehicle: RawVehicle): string[] {
+/**
+ * The picture addresses of a listing, in Bilinfo's order, and how many were left out: an address that is not on
+ * Bilinfo's picture host (`allowed`, client.isPictureAddress) is neither fetched nor passed on.
+ */
+export function pictureAddresses(vehicle: RawVehicle, allowed: (address: string) => boolean): { addresses: string[]; leftOut: number } {
   const pictures = Array.isArray(vehicle.Pictures) ? vehicle.Pictures : [];
-  return pictures.map(httpsAddress).filter((address): address is string => address !== undefined);
+  const addresses = pictures.map(httpsAddress).filter((address): address is string => address !== undefined && allowed(address));
+  return { addresses, leftOut: pictures.length - addresses.length };
 }
 
 export interface VehiclePicturesInput {
@@ -106,8 +110,10 @@ export interface VehiclePictures {
   shown: Array<{ position: number; url: string }>;
   /** Pictures asked for that could not be shown, and why. */
   notShown?: Array<{ position: number; reason: PictureFailure }>;
-  /** The addresses of all the listing's pictures, in the size asked for. */
+  /** The addresses of all the listing's pictures on Bilinfo's picture host, in the size asked for. */
   pictures: string[];
+  /** Picture addresses in the listing that are not on Bilinfo's picture host: left out, neither fetched nor listed. */
+  leftOut?: number;
   /** Address of the listing's video player, when it has one. */
   video?: string;
   /** Address of the listing's 360-degree picture, when it has one (it needs a viewer). */
@@ -125,7 +131,8 @@ export async function vehiclePictures(
   const row = toRow(vehicle, today);
   const size = input.size ?? DEFAULT_PICTURE_SIZE;
   const px = PICTURE_SIZES[size];
-  const addresses = pictureAddresses(vehicle).slice(0, MAX_LISTED_PICTURES).map(address => sizedPictureUrl(address, px));
+  const listed = pictureAddresses(vehicle, address => client.isPictureAddress(address));
+  const addresses = listed.addresses.slice(0, MAX_LISTED_PICTURES).map(address => sizedPictureUrl(address, px));
   const from = input.from ?? 1;
   const wanted = addresses.slice(from - 1, from - 1 + (input.count ?? DEFAULT_SHOWN_PICTURES));
 
@@ -155,6 +162,7 @@ export async function vehiclePictures(
     shown,
     ...(notShown.length > 0 ? { notShown } : {}),
     pictures: addresses,
+    ...(listed.leftOut > 0 ? { leftOut: listed.leftOut } : {}),
     ...(video ? { video } : {}),
     ...(picture360 ? { picture360 } : {}),
     ...(addresses.length === 0 ? { note: NO_PICTURES } : {}),
