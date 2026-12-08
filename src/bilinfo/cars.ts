@@ -5,7 +5,12 @@
  *
  * - create a car, or change one: one POST with the whole car. Bilinfo sets
  *   the car to exactly what the last request holds, so a change sends every
- *   field again, with a higher version number;
+ *   field again, with a higher version number. The Car API has no partial
+ *   update and no request that reads a car back, and the Listing API does not
+ *   carry the integration's carId, so the server cannot fill in what a change
+ *   leaves out. The ad's pictures, text and extra equipment are therefore
+ *   required in every request: an empty list or text removes them on purpose,
+ *   and leaving them out is refused instead of emptying them;
  * - take a car's ad off Bilbasen and DBA without deleting anything: the same
  *   POST with visibility `Internal` (the car stays in Bilinfo);
  * - mark a car as sold: Bilinfo removes it from Bilbasen and keeps its
@@ -219,9 +224,10 @@ export interface SaveCarInput extends CarPrices {
   vinNumber?: string;
   inspectionDate?: string;
   productionDate?: string;
-  description?: string;
-  pictures?: string[];
-  extraEquipment?: string[];
+  /** Required: Bilinfo empties what a change leaves out, so the ad's text, pictures and equipment are always stated. */
+  description: string;
+  pictures: string[];
+  extraEquipment: string[];
   colorId?: string;
   upholsteryId?: string;
   upholsteryColorId?: string;

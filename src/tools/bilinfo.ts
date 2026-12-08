@@ -477,7 +477,10 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
     description:
       'Opretter en bil hos forhandleren i Bilinfo, som annonceres på Bilbasen og DBA, eller retter en bil, forbindelsen ' +
       'har oprettet: pris, kilometertal, beskrivelse, udstyr, billeder, status og synlighed. Bilinfo sætter bilen til ' +
-      'præcis det, der sendes, så en rettelse skal have alle bilens oplysninger med igen, ikke kun det, der ændres. ' +
+      'præcis det, der sendes, og Bilinfo kan hverken rette én oplysning alene eller give bilen tilbage, så en rettelse ' +
+      'skal have alle bilens oplysninger med igen, ikke kun det, der ændres; det, der udelades, forsvinder fra bilen. ' +
+      'Billeder, beskrivelse og ekstraudstyr skal derfor altid angives: de nuværende står på bilen i bilinfo_get_vehicle ' +
+      '(Pictures, Comment og ExtraEquipmentList), og en tom liste eller tom tekst fjerner dem med vilje. ' +
       'Brug samme carId, når bilen rettes. variantId findes med opslag i modelkataloget, og farve, polstring og udstyr ' +
       'med listen over valgmuligheder. visibility Internal tager annoncen af Bilbasen og DBA, men bilen bliver i Bilinfo; ' +
       'External sætter den på igen. Billeder skal være adresser på billeder, Bilinfo allerede har. ' +
@@ -524,13 +527,22 @@ export const BILINFO_TOOLS: ToolDefinition[] = [
         .enum(['RetailSale', 'Consignment', 'Facilitated'])
         .optional()
         .describe('RetailSale (detailsalg, standard), Consignment (kommissionssalg) eller Facilitated (formidlingssalg).'),
-      description: z.string().trim().max(4000).optional().describe('Beskrivelsen i annoncen, højst 4.000 tegn.'),
+      description: z
+        .string()
+        .trim()
+        .max(4000)
+        .describe('Beskrivelsen i annoncen, højst 4.000 tegn. Skal altid med: send den nuværende igen, når den ikke ændres; tom tekst fjerner den.'),
       pictures: z
         .array(pictureUrlSchema)
         .max(24)
-        .optional()
-        .describe('Adresser på bilens billeder hos Bilinfo, i rækkefølge, højst 24. Udelades de, har bilen ingen billeder efter ændringen.'),
-      extraEquipment: z.array(guidSchema).max(200).optional().describe('Id på ekstraudstyr fra listen over valgmuligheder.'),
+        .describe(
+          'Adresser på alle bilens billeder hos Bilinfo, i rækkefølge, højst 24. Skal altid med: send de nuværende igen, når ' +
+            'de ikke ændres (Pictures i bilinfo_get_vehicle); en tom liste fjerner alle billeder.',
+        ),
+      extraEquipment: z
+        .array(guidSchema)
+        .max(200)
+        .describe('Id på alt bilens ekstraudstyr fra listen over valgmuligheder. Skal altid med: send det nuværende igen, når det ikke ændres; en tom liste fjerner det.'),
       colorId: guidSchema.optional().describe('Id på farven fra listen over valgmuligheder.'),
       upholsteryId: guidSchema.optional().describe('Id på polstringen fra listen over valgmuligheder.'),
       upholsteryColorId: guidSchema.optional().describe('Id på polstringens farve fra listen over valgmuligheder.'),
