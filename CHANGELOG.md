@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `bilinfo_save_car`: `pictures`, `description` and `extraEquipment` are now
+  required. Bilinfo sets a car to exactly what a request holds and has no
+  partial update or read-back, so a change that left them out emptied the
+  car's pictures, text and equipment. An empty list or text removes them on
+  purpose; a request without them is refused before anything is sent.
+
 ## 0.2.0
 
 - `bilinfo_vehicle_pictures`: the pictures of a car for sale as MCP image

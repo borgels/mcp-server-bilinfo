@@ -285,7 +285,15 @@ const SAMPLE_INPUTS: Record<string, Record<string, unknown>> = {
   list_car_options: { kind: 'colors' },
   list_leads: {},
   update_lead: { leadId: '11111111-2222-4333-8444-555555555555', version: 5, status: 'Contacted' },
-  save_car: { carId: 'LAGER-1001', variantId: '0a0a0a0a-1111-4222-8333-444444444444', mileage: 1000, cashPrice: 150000 },
+  save_car: {
+    carId: 'LAGER-1001',
+    variantId: '0a0a0a0a-1111-4222-8333-444444444444',
+    mileage: 1000,
+    cashPrice: 150000,
+    description: '',
+    pictures: [],
+    extraEquipment: [],
+  },
   mark_car_sold: { carId: 'LAGER-1001', soldTo: 'private' },
 };
 

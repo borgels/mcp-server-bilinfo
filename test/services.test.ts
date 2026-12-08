@@ -60,7 +60,16 @@ function lead(n: number, dealerId: string = DEALER) {
   };
 }
 
-const CAR = { carId: 'LAGER-1001', variantId: VARIANT, mileage: 42000, registrationDate: '2021-03-14', cashPrice: 189900 };
+const CAR = {
+  carId: 'LAGER-1001',
+  variantId: VARIANT,
+  mileage: 42000,
+  registrationDate: '2021-03-14',
+  cashPrice: 189900,
+  description: 'Velholdt. Ny service.',
+  pictures: [PICTURE],
+  extraEquipment: [] as string[],
+};
 
 function gatewayWith(routes: Record<string, Stub>, extra: Parameters<typeof fullOptions>[0] = {}) {
   const fetchImpl = stubFetch({ ...TOKEN_ROUTE, ...routes });
@@ -287,6 +296,7 @@ describe('a car', () => {
         registrationDate: '2021-03-14T00:00:00',
         description: 'Velholdt. Ny service.',
         pictures: [PICTURE],
+        extraEquipment: [],
         colorId: COLOR,
         visibility: 'Internal',
         timingBelt: { replaced: 'Yes', date: '2025-06-01T00:00:00' },
@@ -391,6 +401,48 @@ describe('a car', () => {
       expect(texts(result).join(' ')).toContain('Ugyldigt input');
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('is never sent without its pictures, text and equipment: Bilinfo would empty what is left out', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    const { gw, fetchImpl } = gatewayWith({}, { policy: { enableWrites: true, audit: record => void records.push(record) } });
+    // A change of one field that forgets the rest: refused, so the car keeps its pictures, text and equipment.
+    const { pictures: _p, description: _d, extraEquipment: _e, ...bare } = CAR;
+    for (const left of [
+      { ...bare, description: '', extraEquipment: [] },
+      { ...bare, pictures: [], extraEquipment: [] },
+      { ...bare, pictures: [], description: '' },
+    ]) {
+      const result = await gw.callTool('save_car', { ...left, mileage: 43000 } as never);
+      expect(result.isError, JSON.stringify(left)).toBe(true);
+      expect(texts(result).join(' ')).toContain('Ugyldigt input');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(records.map(record => record.action)).toEqual(['rejected', 'rejected', 'rejected']);
+  });
+
+  it('keeps the pictures, text and equipment a change of one field sends again, and empties them only when asked', async () => {
+    const EQUIPMENT = '0e0e0e0e-1111-4222-8333-444444444444';
+    const SECOND = 'https://billeder.bilinfo.net/bilinfo/0f0f0f0f-1111-4222-8333-444444444444.jpg';
+    const { gw, fetchImpl } = gatewayWith({ [`POST ${SAVE_URL}`]: { body: operation(30) } }, { policy: { enableWrites: true } });
+    const current = { ...CAR, pictures: [PICTURE, SECOND], extraEquipment: [EQUIPMENT], colorId: COLOR };
+
+    // Only the mileage changes; everything else is the car as it is.
+    const changed = await gw.callTool('save_car', { ...current, mileage: 43500 });
+    expect(changed.isError, texts(changed).join(' ')).toBeUndefined();
+    expect(JSON.parse(String(notToken(fetchImpl)[0]?.[1].body))).toMatchObject({
+      mileage: 43500,
+      pictures: [PICTURE, SECOND],
+      description: 'Velholdt. Ny service.',
+      extraEquipment: [EQUIPMENT],
+      colorId: COLOR,
+      prices: [{ type: 'CashPrice', details: { price: 189900 } }],
+    });
+
+    // An explicit empty list and text remove them on purpose.
+    const emptied = await gw.callTool('save_car', { ...current, pictures: [], description: '', extraEquipment: [] });
+    expect(emptied.isError, texts(emptied).join(' ')).toBeUndefined();
+    expect(JSON.parse(String(notToken(fetchImpl)[1]?.[1].body))).toMatchObject({ pictures: [], description: '', extraEquipment: [] });
   });
 
   it('is marked as sold once, with the kind of sale and the price', async () => {
